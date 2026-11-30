@@ -1,51 +1,88 @@
-# 智能展厅讲解系统
+# 智能展厅多端 AI 讲解系统
 
-统一管理知识和媒体，通过手机、手持话筒、机器人接收提问，向指定屏幕或机器人提供回答、语音及展示控制。
+实习时参与的一个展厅项目。做的事可以概括成一句话：把手机、手持话筒、机器人和平板上的提问收集到中控，再按目标屏路由到大屏或机器人，完成知识问答、语音播报、PPT/媒体展示和数字人播报。
 
-这是 **2026-09-11 整理、2026-09-14 更新61、28与手机端的源码维护备份**，按职责整理六个工程，不导入各端旧提交历史。后续开发者从对应目录开始。
+源码按端整理后放在这个仓库里。公开出来主要是为了展示实现思路和踩过的坑，不包含安装包、模型权重和现场配置，也不是开箱即用的部署包。
 
-| 工程 | 职责与需求入口 |
-| --- | --- |
-| [platform/central](platform/central) | 61 主机中控、API、知识与媒体管理、Web 管理端、音色及打断 |
-| [apps/display-windows](apps/display-windows) | 28 主机 Windows 客户端，PPT、屏幕播放、城市景观切换 |
-| [apps/phone-android](apps/phone-android) | 安卓小手机，按住说话、松手发送、按下打断、屏号选择 |
-| [services/voice-gateway](services/voice-gateway) | 手持话筒语音网关 v0.3.8，采音、唤醒、离线识别 |
-| [apps/robot-android](apps/robot-android) | 机器人安卓客户端，语音交互、播放和机身设置 |
-| [services/robot-hub](services/robot-hub) | 机器人 V5 中枢，接入、教学流程、问答转发 |
+## 它能做什么
 
-先读 [架构与开发指南](docs/DEVELOPMENT.md)，再读各工程 README/HANDOFF。来源、验证及未包含项见 [交付状态](docs/HANDOFF-STATUS.md)。原交接材料中的本机路径、旧独立仓库规划和上传命令仅作历史参考，以本仓库根文档为准。
+- 手机按住说话，松手把识别出的文字交给中控；按下时先请求打断当前播报
+- 手持话筒网关在本地完成采音、唤醒、VAD 断句和离线识别，结果提交中控
+- 中控按屏号路由问题，管理知识/媒体/FAQ，并记录展厅使用统计
+- Windows 展示端播放 PPT、城市背景、问答字幕，并联动数字人
+- 机器人通过 V5 中枢做问答转发，以及"现场教学 → 待审核 → 发布"的流程
+
+## 整体架构
 
 ```mermaid
 flowchart LR
-  Phone[安卓小手机] --> Central[61 中控与知识 API]
+  Phone[安卓小手机] --> Central[中控与知识 API]
   Mic[手持话筒网关] --> Central
+  Pad[平板转写端] --> Central
   Web[Web 管理端] --> Central
-  Central <--> Screen[28 Windows 展示端]
-  Screen --> Display[PPT / 城市景观 / 数字人]
+  Central <--> Screen[Windows 展示端]
+  Screen --> PPT[PPT / 城市景观 / 字幕]
+  Screen --> Avatar[数字人]
   Robot[机器人安卓端] <--> Hub[V5 机器人中枢]
   Hub <--> Central
-  Central --> TTS[Qwen3 TTS 0.6B]
+  Central --> TTS[本地 TTS 服务]
   Robot --> TTS
 ```
 
-## 获取代码
+中控和展示主机是现场两台电脑的简称，代码里用 `target` 区分目标屏；新环境需要自己配置地址、屏号和知识内容。
+
+## 我主要负责的部分
+
+这是多端团队协作的系统。我主要负责手机端和 Windows 展示端这一侧的联调与修复，也做了源码整合和公开整理：
+
+- **手机端**：按住说话、松手提交、按下打断、屏号选择和手势控制，做到 v1.8
+- **展示端**：PowerPoint 控制链路的稳定性，处理 COM 串行调用、超时和失效引用恢复
+- **数字人**：打断后嘴型不恢复问题的定位、回滚和验证
+- **源码整理**：把各端源码按职责整理进一个仓库，补齐构建说明、交接文档和接口文档
+
+中控的知识检索/RAG、机器人 V5 中枢等模块主要由同事负责，这里不把它们写成我的个人产出。
+
+## 三个比较值得看的问题
+
+### 1. 按下打断，不等于真的停了
+
+手机按下麦克风时请求中控打断目标屏。中控取消待播和生成任务，并用轮次屏障丢弃迟到的旧结果，否则旧回答会稍后返回并再次播报。接口返回 202 只代表命令已下发，播放器是否真的停了，要靠日志和现场现象确认。
+
+### 2. PowerPoint 不能用全局方向键乱翻
+
+展示端用专属 STA 线程串行执行 Office COM 操作，读回真实页码再跳页。超时后不自动重放积压的翻页，只在新一次显式打开时清理失效引用，避免大 PPT 卡住后指令乱序、误跳页。
+
+### 3. 修复本身也可能引入回归
+
+数字人补丁 19 让声音正常但嘴不动，于是直接撤回；21 改用厂商 SDK 配套的中断路径，才把嘴型恢复。保留这段记录是因为"发现问题 → 回滚 → 换方案"的过程比最终代码更有意思。
+
+## 技术栈
+
+Node.js · Python · C#/.NET 8 WinForms · Kotlin/Android · HTTP/WebSocket · ASR/TTS · Office COM · SQLite · ChromaDB
+
+## 目录说明
+
+| 目录 | 内容 |
+| --- | --- |
+| `platform/central` | 中控：API、WebSocket、知识/媒体管理、Web 管理端 |
+| `apps/display-windows` | Windows 展示端：PPT、媒体、字幕、数字人联动 |
+| `apps/phone-android` | 安卓小手机：按住说话、打断、选屏、手势 |
+| `apps/tablet-asr-android` | 安卓平板讲解记录：云端/离线转写、后台常驻、广播启停 |
+| `apps/robot-android` | 机器人安卓端：语音交互、播放和机身设置 |
+| `services/voice-gateway` | 手持话筒网关：采音、唤醒、VAD、离线识别 |
+| `services/robot-hub` | 机器人 V5 中枢：接入、问答转发、教学审核 |
+| `docs` | 架构、开发、发布说明 |
+
+更细的入口和构建方式见 `docs/DEVELOPMENT.md`，各工程目录下也有自己的 README。
+
+## 看代码
 
 ```bash
-git lfs install
-git clone http://192.168.18.233:8090/lianzong/smart-guide-20260910.git
+git clone https://github.com/zouhhx/smart-guide.git
 ```
 
-只取源码时可设置环境变量 `GIT_LFS_SKIP_SMUDGE=1` 后 clone；需要安装包再执行 `git lfs pull`。现有安装包在 [release-assets](release-assets/README.md)，与源码分开、用 Git LFS 管理。
+安装包用 Git LFS 管理，如果看到的是文本指针，装好 LFS 后执行 `git lfs pull`。仓库里没有真实凭据、客户数据、模型权重和完整第三方 SDK，要实际运行需要自己准备对应环境。
 
-61、28 是原现场主机简称，**28 主机对应 target=2，不是 target=28**。新现场重新配置地址、屏号、凭据和知识内容。
+## 已知边界
 
-真实密钥、数据库、日志、客户素材和本机 SDK 路径不提交。源码备份不等于一键恢复完整现场；外部软件和模型需另行准备。本次上传不部署或重启生产服务。
-
-## 手机端 v1.8 更新（2026-09-14）
-
-手机端源码已更新到 v1.8（versionCode 9），屏幕名称简化为编号。详见 [版本说明](apps/phone-android/releases/v1.8-release-notes.md)。最新 APK 在 [v1.8 发布附件](http://192.168.18.233:8090/lianzong/smart-guide-20260910/-/releases/asr-apk-v1.8)，不作为 Git 文件提交；release-assets 中的 v1.7 仅为历史包。
-
-
-## 61与28当前源码
-
-2026年9月14日同步现场中控工作区及28修复20，补充原数字人补丁21和中控连接修复22。包含FAQ批量删除、讲解档位识别及原数字人桥接源码，详见[本次发布说明](docs/RELEASE-20260914.md)。
+手机偶发打断失败、大型 PPT 打开速度、数字人渲染性能都没有做完整的真机验收。这里公开的是整理后的源码和记录，不是经过全系统验收的部署包。
